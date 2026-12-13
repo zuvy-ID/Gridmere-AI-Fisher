@@ -20,8 +20,6 @@ class FloatingOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private var bubble: TextView? = null
     private var panel: LinearLayout? = null
-    private var running = false
-
     private lateinit var bubbleParams: WindowManager.LayoutParams
 
     private var startX = 0
@@ -54,10 +52,7 @@ class FloatingOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-
-        windowManager =
-            getSystemService(WINDOW_SERVICE) as WindowManager
-
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         showBubble()
     }
 
@@ -74,7 +69,6 @@ class FloatingOverlayService : Service() {
 
             setOnTouchListener { _, event ->
                 when (event.action) {
-
                     MotionEvent.ACTION_DOWN -> {
                         startX = bubbleParams.x
                         startY = bubbleParams.y
@@ -96,10 +90,7 @@ class FloatingOverlayService : Service() {
                         bubbleParams.y = startY + dy
 
                         bubble?.let {
-                            windowManager.updateViewLayout(
-                                it,
-                                bubbleParams
-                            )
+                            windowManager.updateViewLayout(it, bubbleParams)
                         }
                         true
                     }
@@ -118,11 +109,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun togglePanel() {
-        if (panel == null) {
-            showPanel()
-        } else {
-            hidePanel()
-        }
+        if (panel == null) showPanel() else hidePanel()
     }
 
     private fun showPanel() {
@@ -139,45 +126,86 @@ class FloatingOverlayService : Service() {
         }
 
         val status = TextView(this).apply {
-            text = if (running) {
+            text = if (FishingRuntime.isRunning) {
                 "Status: MONITORING"
             } else {
                 "Status: STOPPED"
             }
-
             textSize = 14f
             setTextColor(
-                if (running) Color.GREEN else Color.YELLOW
+                if (FishingRuntime.isRunning) Color.GREEN else Color.YELLOW
             )
             setPadding(0, 15, 0, 12)
         }
 
-        
-val startStop = Button(this).apply {
-    text = if (FishingRuntime.isRunning) "STOP" else "START"
+        val startStop = Button(this).apply {
+            text = if (FishingRuntime.isRunning) "STOP" else "START"
 
-    setOnClickListener {
-        if (FishingRuntime.isRunning) {
-            FishingRuntime.stop()
-        } else {
-            FishingRuntime.start()
-        }
+            setOnClickListener {
+                if (FishingRuntime.isRunning) {
+                    FishingRuntime.stop()
+                } else {
+                    FishingRuntime.start()
+                }
 
-        text = if (FishingRuntime.isRunning) "STOP" else "START"
+                text = if (FishingRuntime.isRunning) "STOP" else "START"
 
-        status.text = if (FishingRuntime.isRunning) {
-            "Status: MONITORING"
-        } else {
-            "Status: STOPPED"
-        }
+                status.text = if (FishingRuntime.isRunning) {
+                    "Status: MONITORING"
+                } else {
+                    "Status: STOPPED"
+                }
 
-        status.setTextColor(
-            if (FishingRuntime.isRunning) {
-                Color.GREEN
-            } else {
-                Color.YELLOW
+                status.setTextColor(
+                    if (FishingRuntime.isRunning) Color.GREEN else Color.YELLOW
+                )
             }
-        )
-    }
-}
+        }
 
+        val minimize = Button(this).apply {
+            text = "MINIMIZE"
+            setOnClickListener { hidePanel() }
+        }
+
+        val close = Button(this).apply {
+            text = "CLOSE OVERLAY"
+            setOnClickListener { stopSelf() }
+        }
+
+        box.addView(title)
+        box.addView(status)
+        box.addView(startStop)
+        box.addView(minimize)
+        box.addView(close)
+
+        panel = box
+        windowManager.addView(box, makeParams())
+    }
+
+    private fun hidePanel() {
+        panel?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        panel = null
+    }
+
+    override fun onDestroy() {
+        FishingRuntime.stop()
+        hidePanel()
+
+        bubble?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+
+        bubble = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
