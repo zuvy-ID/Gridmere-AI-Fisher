@@ -31,11 +31,13 @@ class ScreenCaptureService : Service() {
         private const val CHANNEL_ID = "gridmere_capture"
         private const val NOTIFICATION_ID = 1001
         private const val TAG = "GridmereCapture"
+        private const val ANALYSIS_INTERVAL = 250L
     }
 
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+
     private var workerThread: HandlerThread? = null
     private var workerHandler: Handler? = null
 
@@ -45,9 +47,12 @@ class ScreenCaptureService : Service() {
 
     private val projectionCallback =
         object : MediaProjection.Callback() {
+
             override fun onStop() {
                 Log.i(TAG, "Screen capture stopped")
-                stopCapture()
+
+                // Jangan memanggil projection.stop() lagi dari callback ini.
+                releaseCaptureResources(stopProjection = false)
                 stopSelf()
             }
         }
@@ -77,7 +82,10 @@ class ScreenCaptureService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             )
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(
+                NOTIFICATION_ID,
+                notification
+            )
         }
 
         val resultCode = intent.getIntExtra(
@@ -128,13 +136,16 @@ class ScreenCaptureService : Service() {
 
             workerThread = HandlerThread(
                 "GridmereScreenWorker"
-            ).also { it.start() }
+            ).also {
+                it.start()
+            }
 
             workerHandler = Handler(
                 workerThread!!.looper
             )
 
             val metrics = resources.displayMetrics
+
             val width = metrics.widthPixels
             val height = metrics.heightPixels
             val density = metrics.densityDpi
@@ -175,8 +186,13 @@ class ScreenCaptureService : Service() {
             )
 
         } catch (e: Exception) {
-            Log.e(TAG, "Capture initialization failed", e)
-            stopCapture()
+            Log.e(
+                TAG,
+                "Capture initialization failed",
+                e
+            )
+
+            releaseCaptureResources()
             stopSelf()
         }
     }
@@ -186,18 +202,26 @@ class ScreenCaptureService : Service() {
     ) {
         val now = SystemClock.elapsedRealtime()
 
-        // Batasi analisis agar tidak membebani HP.
-        if (now - lastFrameTime < 250L) return
+        // Batasi frekuensi analisis.
+        if (now - lastFrameTime < ANALYSIS_INTERVAL) {
+            return
+        }
 
         lastFrameTime = now
 
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
+            Log.e(TAG, "Cannot acquire screen image", e)
             null
         } ?: return
 
         try {
+            // STOP: hentikan analisis, tetapi tetap tutup Image di finally.
+            if (!FishingRuntime.isRunning) {
+                return
+            }
+
             val plane = image.planes[0]
             val buffer = plane.buffer
 
@@ -231,44 +255,82 @@ class ScreenCaptureService : Service() {
 
             paddedBitmap.recycle()
 
-            val target = vision.detectGreenTarget(bitmap)
-            val fish = vision.detectFishCenter(bitmap)
+            try {
+                // Periksa lagi sebelum analisis.
+                if (!FishingRuntime.isRunning) {
+                    return
+                }
 
-            Log.d(
-                TAG,
-                "Target=${target.found}, " +
-                "Fish=${fish.found}, " +
-                "FishX=${fish.centerX}"
-            )
+                val target = vision.detectGreenTarget(bitmap)
+                val fish = vision.detectFishCenter(bitmap)
 
-            bitmap.recycle()
+                Log.d(
+                    TAG,
+                    "Target=${target.found}, " +
+                    "Fish=${fish.found}, " +
+                    "FishX=${fish.centerX}"
+                )
+
+            } finally {
+                bitmap.recycle()
+            }
 
         } catch (e: Exception) {
-            Log.e(TAG, "Frame processing error", e)
+            Log.e(
+                TAG,
+                "Frame processing error",
+                e
+            )
+
         } finally {
             image.close()
         }
     }
 
-    private fun stopCapture() {
+    private fun releaseCaptureResources(
+        stopProjection: Boolean = true
+    ) {
         try {
-            imageReader?.setOnImageAvailableListener(null, null)
+            imageReader?.setOnImageAvailableListener(
+                null,
+                null
+            )
+
             virtualDisplay?.release()
             virtualDisplay = null
 
             imageReader?.close()
             imageReader = null
 
-            projection?.unregisterCallback(projectionCallback)
-            projection?.stop()
+            val currentProjection = projection
             projection = null
+
+            if (currentProjection != null) {
+                try {
+                    currentProjection.unregisterCallback(
+                        projectionCallback
+                    )
+                } catch (_: Exception) {
+                }
+
+                if (stopProjection) {
+                    try {
+                        currentProjection.stop()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
 
             workerThread?.quitSafely()
             workerThread = null
             workerHandler = null
 
         } catch (e: Exception) {
-            Log.e(TAG, "Error stopping capture", e)
+            Log.e(
+                TAG,
+                "Error releasing capture resources",
+                e
+            )
         }
     }
 
@@ -308,7 +370,8 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
-        stopCapture()
+        FishingRuntime.stop()
+        releaseCaptureResources()
         super.onDestroy()
     }
 
