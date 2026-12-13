@@ -20,11 +20,11 @@ class FisherAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Event layar dapat diproses jika diperlukan.
+        // Belum memerlukan pemrosesan event aksesibilitas.
     }
 
     override fun onInterrupt() {
-        // Layanan terganggu.
+        // Lepaskan referensi saat layanan terganggu.
     }
 
     override fun onDestroy() {
@@ -34,12 +34,10 @@ class FisherAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    // Tap satu kali pada koordinat layar.
     fun tapScreen(x: Float, y: Float): Boolean {
         return performTouch(x, y, 100L)
     }
 
-    // Menahan sentuhan selama durasi tertentu.
     fun holdScreen(
         x: Float,
         y: Float,
@@ -52,14 +50,13 @@ class FisherAccessibilityService : AccessibilityService() {
         )
     }
 
-    // Mengirim sentuhan melalui Accessibility Gesture.
     private fun performTouch(
         x: Float,
         y: Float,
         durationMs: Long
     ): Boolean {
-
-        if (!isEnabled) return false
+        // Service hanya dapat mengirim gesture setelah terhubung.
+        if (instance !== this) return false
 
         val path = Path().apply {
             moveTo(x, y)
@@ -78,12 +75,21 @@ class FisherAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
-    // Koordinat panah harus dikalibrasi dari layar pengguna.
-    fun pressLeft(x: Float, y: Float, durationMs: Long): Boolean {
+    // Fungsi ini menahan sentuhan pada koordinat tombol panah.
+    // Koordinat kiri dan kanan harus dikalibrasi terlebih dahulu.
+    fun pressLeft(
+        x: Float,
+        y: Float,
+        durationMs: Long
+    ): Boolean {
         return holdScreen(x, y, durationMs)
     }
 
-    fun pressRight(x: Float, y: Float, durationMs: Long): Boolean {
+    fun pressRight(
+        x: Float,
+        y: Float,
+        durationMs: Long
+    ): Boolean {
         return holdScreen(x, y, durationMs)
     }
 }
