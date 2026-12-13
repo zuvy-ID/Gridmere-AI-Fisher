@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -31,6 +32,7 @@ class ScreenCaptureService : Service() {
         private const val CHANNEL_ID = "gridmere_capture"
         private const val NOTIFICATION_ID = 1001
         private const val TAG = "GridmereCapture"
+
         private const val ANALYSIS_INTERVAL = 250L
     }
 
@@ -42,6 +44,7 @@ class ScreenCaptureService : Service() {
     private var workerHandler: Handler? = null
 
     private var lastFrameTime = 0L
+    private var lastLogTime = 0L
 
     private val vision = FishingVisionEngine()
 
@@ -50,8 +53,6 @@ class ScreenCaptureService : Service() {
 
             override fun onStop() {
                 Log.i(TAG, "Screen capture stopped")
-
-                // Jangan memanggil projection.stop() lagi dari callback ini.
                 releaseCaptureResources(stopProjection = false)
                 stopSelf()
             }
@@ -73,6 +74,11 @@ class ScreenCaptureService : Service() {
             return START_NOT_STICKY
         }
 
+        if (projection != null) {
+            Log.w(TAG, "Capture already running")
+            return START_NOT_STICKY
+        }
+
         val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -82,10 +88,7 @@ class ScreenCaptureService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             )
         } else {
-            startForeground(
-                NOTIFICATION_ID,
-                notification
-            )
+            startForeground(NOTIFICATION_ID, notification)
         }
 
         val resultCode = intent.getIntExtra(
@@ -186,29 +189,16 @@ class ScreenCaptureService : Service() {
             )
 
         } catch (e: Exception) {
-            Log.e(
-                TAG,
-                "Capture initialization failed",
-                e
-            )
-
+            Log.e(TAG, "Capture initialization failed", e)
             releaseCaptureResources()
             stopSelf()
         }
     }
 
-    private fun processLatestFrame(
-        reader: ImageReader
-    ) {
-        val now = SystemClock.elapsedRealtime()
+    private fun processLatestFrame(reader: ImageReader) {
 
-        // Batasi frekuensi analisis.
-        if (now - lastFrameTime < ANALYSIS_INTERVAL) {
-            return
-        }
-
-        lastFrameTime = now
-
+        // Ambil frame terlebih dahulu agar antrean ImageReader
+        // tidak tertahan ketika frekuensi analisis dibatasi.
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
@@ -217,11 +207,42 @@ class ScreenCaptureService : Service() {
         } ?: return
 
         try {
-            // STOP: hentikan analisis, tetapi tetap tutup Image di finally.
             if (!FishingRuntime.isRunning) {
                 return
             }
 
+            val now = SystemClock.elapsedRealtime()
+
+            if (now - lastFrameTime < ANALYSIS_INTERVAL) {
+                return
+            }
+
+            lastFrameTime = now
+
+            val bitmap = imageToBitmap(image) ?: return
+
+            try {
+                if (!FishingRuntime.isRunning) {
+                    return
+                }
+
+                analyzeFrame(bitmap)
+
+            } finally {
+                bitmap.recycle()
+            }
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Frame processing error", e)
+
+        } finally {
+            image.close()
+        }
+    }
+
+    private fun imageToBitmap(image: Image): Bitmap? {
+
+        return try {
             val plane = image.planes[0]
             val buffer = plane.buffer
 
@@ -243,6 +264,7 @@ class ScreenCaptureService : Service() {
                 Bitmap.Config.ARGB_8888
             )
 
+            buffer.rewind()
             paddedBitmap.copyPixelsFromBuffer(buffer)
 
             val bitmap = Bitmap.createBitmap(
@@ -255,36 +277,45 @@ class ScreenCaptureService : Service() {
 
             paddedBitmap.recycle()
 
-            try {
-                // Periksa lagi sebelum analisis.
-                if (!FishingRuntime.isRunning) {
-                    return
-                }
-
-                val target = vision.detectGreenTarget(bitmap)
-                val fish = vision.detectFishCenter(bitmap)
-
-                Log.d(
-                    TAG,
-                    "Target=${target.found}, " +
-                    "Fish=${fish.found}, " +
-                    "FishX=${fish.centerX}"
-                )
-
-            } finally {
-                bitmap.recycle()
-            }
+            bitmap
 
         } catch (e: Exception) {
-            Log.e(
-                TAG,
-                "Frame processing error",
-                e
-            )
-
-        } finally {
-            image.close()
+            Log.e(TAG, "Bitmap conversion failed", e)
+            null
         }
+    }
+
+    private fun analyzeFrame(bitmap: Bitmap) {
+
+        val target = vision.detectGreenTarget(bitmap)
+        val fish = vision.detectFishCenter(bitmap)
+
+        val now = SystemClock.elapsedRealtime()
+
+        // Catat maksimal satu kali per detik agar log tidak berlebihan.
+        if (now - lastLogTime < 1000L) {
+            return
+        }
+
+        lastLogTime = now
+
+        Log.i(
+            TAG,
+            """
+            SCREEN ANALYSIS
+            Screen=${bitmap.width}x${bitmap.height}
+            TargetFound=${target.found}
+            TargetX=${target.centerX}
+            TargetY=${target.centerY}
+            TargetSize=${target.width}x${target.height}
+            TargetConfidence=${target.confidence}
+            FishFound=${fish.found}
+            FishX=${fish.centerX}
+            FishY=${fish.centerY}
+            FishSize=${fish.width}x${fish.height}
+            FishConfidence=${fish.confidence}
+            """.trimIndent()
+        )
     }
 
     private fun releaseCaptureResources(
@@ -306,6 +337,7 @@ class ScreenCaptureService : Service() {
             projection = null
 
             if (currentProjection != null) {
+
                 try {
                     currentProjection.unregisterCallback(
                         projectionCallback
@@ -326,16 +358,14 @@ class ScreenCaptureService : Service() {
             workerHandler = null
 
         } catch (e: Exception) {
-            Log.e(
-                TAG,
-                "Error releasing capture resources",
-                e
-            )
+            Log.e(TAG, "Error releasing capture resources", e)
         }
     }
 
     private fun createNotificationChannel() {
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Gridmere Screen Capture",
@@ -351,14 +381,18 @@ class ScreenCaptureService : Service() {
     }
 
     private fun buildNotification(): Notification {
+
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
             Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("Gridmere AI Fisher")
                 .setContentText("Screen monitoring is active")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setOngoing(true)
                 .build()
+
         } else {
+
             @Suppress("DEPRECATION")
             Notification.Builder(this)
                 .setContentTitle("Gridmere AI Fisher")
