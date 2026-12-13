@@ -1,9 +1,11 @@
+
 package com.zuvy.gridmerefisher
 
 class FishingController(
     private val biteTimeoutMs: Long = 45000L,
     private val minigameTimeoutMs: Long = 12000L,
-    private val deadbandPx: Int = 12
+    private val deadbandPx: Int = 12,
+    private val lostDetectionLimit: Int = 4
 ) {
 
     enum class State {
@@ -27,15 +29,18 @@ class FishingController(
         private set
 
     private var stateStartedAt = 0L
+    private var lostDetectionCount = 0
 
     fun start(now: Long = System.currentTimeMillis()): Action {
         state = State.WAIT_BITE
         stateStartedAt = now
+        lostDetectionCount = 0
         return Action.CAST
     }
 
     fun stop(): Action {
         state = State.STOPPED
+        lostDetectionCount = 0
         return Action.RELEASE_ARROWS
     }
 
@@ -56,6 +61,16 @@ class FishingController(
             }
 
             State.WAIT_BITE -> {
+
+                // Jika minigame sudah terlihat, berarti
+                // proses umpan dan hook sudah dilewati.
+                if (minigameDetected) {
+                    state = State.TRACKING
+                    stateStartedAt = now
+                    lostDetectionCount = 0
+                    return trackingAction(target, fishCenterX)
+                }
+
                 if (biteDetected) {
                     state = State.WAIT_MINIGAME
                     stateStartedAt = now
@@ -71,10 +86,12 @@ class FishingController(
             }
 
             State.WAIT_MINIGAME -> {
+
                 if (minigameDetected) {
                     state = State.TRACKING
                     stateStartedAt = now
-                    return Action.NONE
+                    lostDetectionCount = 0
+                    return trackingAction(target, fishCenterX)
                 }
 
                 if (now - stateStartedAt >= minigameTimeoutMs) {
@@ -87,24 +104,42 @@ class FishingController(
             }
 
             State.TRACKING -> {
+
                 if (caught || failed) {
                     state = State.WAIT_BITE
                     stateStartedAt = now
+                    lostDetectionCount = 0
                     return Action.RECAST
                 }
 
-                if (target == null || !target.found || fishCenterX == null) {
-                    return Action.RELEASE_ARROWS
-                }
-
-                val difference = fishCenterX - target.centerX
-
-                return when {
-                    difference < -deadbandPx -> Action.LEFT
-                    difference > deadbandPx -> Action.RIGHT
-                    else -> Action.RELEASE_ARROWS
-                }
+                return trackingAction(target, fishCenterX)
             }
+        }
+    }
+
+    private fun trackingAction(
+        target: FishingVisionEngine.Detection?,
+        fishCenterX: Int?
+    ): Action {
+
+        if (target == null || !target.found || fishCenterX == null) {
+            lostDetectionCount++
+
+            return if (lostDetectionCount >= lostDetectionLimit) {
+                Action.RELEASE_ARROWS
+            } else {
+                Action.NONE
+            }
+        }
+
+        lostDetectionCount = 0
+
+        val difference = fishCenterX - target.centerX
+
+        return when {
+            difference < -deadbandPx -> Action.LEFT
+            difference > deadbandPx -> Action.RIGHT
+            else -> Action.RELEASE_ARROWS
         }
     }
 }
