@@ -152,73 +152,32 @@ class FloatingOverlayService : Service() {
             setPadding(0, 15, 0, 12)
         }
 
-        val startStop = Button(this).apply {
-            text = if (running) "STOP" else "START"
+        
+val startStop = Button(this).apply {
+    text = if (FishingRuntime.isRunning) "STOP" else "START"
 
-            setOnClickListener {
-                running = !running
-
-                text = if (running) "STOP" else "START"
-
-                status.text = if (running) {
-                    "Status: MONITORING"
-                } else {
-                    "Status: STOPPED"
-                }
-
-                status.setTextColor(
-                    if (running) Color.GREEN else Color.YELLOW
-                )
-            }
+    setOnClickListener {
+        if (FishingRuntime.isRunning) {
+            FishingRuntime.stop()
+        } else {
+            FishingRuntime.start()
         }
 
-        val minimize = Button(this).apply {
-            text = "MINIMIZE"
-            setOnClickListener {
-                hidePanel()
-            }
+        text = if (FishingRuntime.isRunning) "STOP" else "START"
+
+        status.text = if (FishingRuntime.isRunning) {
+            "Status: MONITORING"
+        } else {
+            "Status: STOPPED"
         }
 
-        val close = Button(this).apply {
-            text = "CLOSE OVERLAY"
-            setOnClickListener {
-                stopSelf()
+        status.setTextColor(
+            if (FishingRuntime.isRunning) {
+                Color.GREEN
+            } else {
+                Color.YELLOW
             }
-        }
-
-        box.addView(title)
-        box.addView(status)
-        box.addView(startStop)
-        box.addView(minimize)
-        box.addView(close)
-
-        panel = box
-        windowManager.addView(box, makeParams())
+        )
     }
-
-    private fun hidePanel() {
-        panel?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: Exception) {
-            }
-        }
-        panel = null
-    }
-
-    override fun onDestroy() {
-        hidePanel()
-
-        bubble?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: Exception) {
-            }
-        }
-
-        bubble = null
-        super.onDestroy()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
 }
+
