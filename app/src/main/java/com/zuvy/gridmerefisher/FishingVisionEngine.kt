@@ -1,3 +1,4 @@
+
 package com.zuvy.gridmerefisher
 
 import android.graphics.Bitmap
@@ -15,115 +16,213 @@ class FishingVisionEngine {
         val confidence: Float
     )
 
-    // Mendeteksi kotak hijau pada area minigame.
-    fun detectGreenTarget(bitmap: Bitmap): Detection {
-        val w = bitmap.width
-        val h = bitmap.height
+    private data class Component(
+        val minX: Int,
+        val minY: Int,
+        val maxX: Int,
+        val maxY: Int,
+        val pixelCount: Int
+    ) {
+        val width get() = maxX - minX + 1
+        val height get() = maxY - minY + 1
+        val centerX get() = (minX + maxX) / 2
+        val centerY get() = (minY + maxY) / 2
+        val fillRatio get() =
+            pixelCount.toFloat() / (width * height).coerceAtLeast(1)
+        val aspectRatio get() =
+            width.toFloat() / height.coerceAtLeast(1)
+    }
 
-        val left = (w * 0.20f).toInt()
-        val right = (w * 0.80f).toInt()
-        val top = (h * 0.04f).toInt()
-        val bottom = (h * 0.40f).toInt()
+    /*
+     * Area pencarian diambil dari screenshot minigame.
+     * Tidak mencari seluruh layar agar objek hijau lain
+     * seperti indikator di pojok tidak ikut terdeteksi.
+     */
+    private fun getMinigameRegion(bitmap: Bitmap): IntArray {
+        return intArrayOf(
+            (bitmap.width * 0.27f).toInt(),
+            (bitmap.height * 0.07f).toInt(),
+            (bitmap.width * 0.73f).toInt(),
+            (bitmap.height * 0.24f).toInt()
+        )
+    }
 
-        var minX = w
-        var minY = h
-        var maxX = 0
-        var maxY = 0
-        var count = 0
+    private fun isGreenPixel(color: Int): Boolean {
+        val r = Color.red(color)
+        val g = Color.green(color)
+        val b = Color.blue(color)
 
-        for (y in top until bottom step 2) {
-            for (x in left until right step 2) {
-                val c = bitmap.getPixel(x, y)
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
+        return g > 95 &&
+            g > r * 1.20f &&
+            g > b * 1.05f
+    }
 
-                if (g > 125 && g > r * 1.35 &&
-                    g > b * 1.15) {
+    /*
+     * Mengelompokkan piksel hijau yang saling terhubung.
+     * Setiap objek akan diperiksa berdasarkan ukuran dan bentuk.
+     */
+    private fun findGreenComponents(bitmap: Bitmap): List<Component> {
+        val region = getMinigameRegion(bitmap)
+
+        val left = region[0].coerceIn(0, bitmap.width - 1)
+        val top = region[1].coerceIn(0, bitmap.height - 1)
+        val right = region[2].coerceIn(left + 1, bitmap.width)
+        val bottom = region[3].coerceIn(top + 1, bitmap.height)
+
+        val regionWidth = right - left
+        val regionHeight = bottom - top
+        val total = regionWidth * regionHeight
+
+        val visited = BooleanArray(total)
+        val queue = IntArray(total)
+        val components = mutableListOf<Component>()
+
+        for (startY in 0 until regionHeight) {
+            for (startX in 0 until regionWidth) {
+                val startIndex = startY * regionWidth + startX
+
+                if (visited[startIndex]) continue
+
+                val color = bitmap.getPixel(
+                    left + startX,
+                    top + startY
+                )
+
+                if (!isGreenPixel(color)) {
+                    visited[startIndex] = true
+                    continue
+                }
+
+                var head = 0
+                var tail = 0
+
+                queue[tail++] = startIndex
+                visited[startIndex] = true
+
+                var minX = startX
+                var minY = startY
+                var maxX = startX
+                var maxY = startY
+                var count = 0
+
+                while (head < tail) {
+                    val current = queue[head++]
+                    val x = current % regionWidth
+                    val y = current / regionWidth
+
+                    count++
+
                     minX = minOf(minX, x)
                     minY = minOf(minY, y)
                     maxX = maxOf(maxX, x)
                     maxY = maxOf(maxY, y)
-                    count++
+
+                    for (dy in -1..1) {
+                        for (dx in -1..1) {
+                            if (dx == 0 && dy == 0) continue
+
+                            val nx = x + dx
+                            val ny = y + dy
+
+                            if (
+                                nx !in 0 until regionWidth ||
+                                ny !in 0 until regionHeight
+                            ) continue
+
+                            val nextIndex = ny * regionWidth + nx
+
+                            if (visited[nextIndex]) continue
+
+                            visited[nextIndex] = true
+
+                            if (
+                                isGreenPixel(
+                                    bitmap.getPixel(
+                                        left + nx,
+                                        top + ny
+                                    )
+                                )
+                            ) {
+                                queue[tail++] = nextIndex
+                            }
+                        }
+                    }
+                }
+
+                if (count >= 12) {
+                    components.add(
+                        Component(
+                            minX = left + minX,
+                            minY = top + minY,
+                            maxX = left + maxX,
+                            maxY = top + maxY,
+                            pixelCount = count
+                        )
+                    )
                 }
             }
         }
 
-        if (count < 12 || maxX <= minX || maxY <= minY) {
-            return Detection(false, 0, 0, 0, 0, 0f)
+        return components
+    }
+
+    /*
+     * Kotak target:
+     * - Lebar dan tinggi relatif besar.
+     * - Bentuk mendekati persegi panjang.
+     * - Bagian dalam relatif kosong karena berupa bingkai.
+     */
+    fun detectGreenTarget(bitmap: Bitmap): Detection {
+        val components = findGreenComponents(bitmap)
+
+        val candidates = components.filter {
+            it.width >= bitmap.width * 0.035f &&
+            it.height >= bitmap.height * 0.055f &&
+            it.aspectRatio in 0.85f..1.75f &&
+            it.fillRatio in 0.025f..0.48f
         }
 
+        val target = candidates.maxByOrNull {
+            it.width * it.height
+        } ?: return Detection(false, 0, 0, 0, 0, 0f)
+
         return Detection(
-            true,
-            (minX + maxX) / 2,
-            (minY + maxY) / 2,
-            maxX - minX,
-            maxY - minY,
-            (count / 80f).coerceIn(0f, 1f)
+            found = true,
+            centerX = target.centerX,
+            centerY = target.centerY,
+            width = target.width,
+            height = target.height,
+            confidence = target.fillRatio.coerceIn(0f, 1f)
         )
     }
 
-    // Memperkirakan posisi ikan dari piksel gelap
-    // pada jalur minigame. Hasilnya masih perlu kalibrasi.
+    /*
+     * Ikan:
+     * - Berwarna hijau terang.
+     * - Bentuk lebih padat daripada bingkai target.
+     * - Berada di dalam jalur minigame.
+     */
     fun detectFishCenter(bitmap: Bitmap): Detection {
-        val w = bitmap.width
-        val h = bitmap.height
+        val components = findGreenComponents(bitmap)
 
-        val left = (w * 0.25f).toInt()
-        val right = (w * 0.75f).toInt()
-        val top = (h * 0.06f).toInt()
-        val bottom = (h * 0.32f).toInt()
-
-        val columnScores = IntArray(right - left)
-        var total = 0
-        var minY = h
-        var maxY = 0
-
-        for (y in top until bottom step 2) {
-            for (x in left until right step 2) {
-                val c = bitmap.getPixel(x, y)
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
-
-                val darkFishPixel =
-                    r < 95 && g < 115 && b < 155 &&
-                    (b > r || g > r)
-
-                if (darkFishPixel) {
-                    columnScores[x - left]++
-                    total++
-                    minY = minOf(minY, y)
-                    maxY = maxOf(maxY, y)
-                }
-            }
+        val candidates = components.filter {
+            it.width >= bitmap.width * 0.025f &&
+            it.height >= bitmap.height * 0.025f &&
+            it.aspectRatio in 1.0f..2.5f &&
+            it.fillRatio >= 0.20f
         }
 
-        if (total < 8 || minY >= maxY) {
-            return Detection(false, 0, 0, 0, 0, 0f)
-        }
-
-        var bestX = -1
-        var bestScore = 0
-
-        for (i in columnScores.indices) {
-            if (columnScores[i] > bestScore) {
-                bestScore = columnScores[i]
-                bestX = i
-            }
-        }
-
-        if (bestX < 0 || bestScore < 2) {
-            return Detection(false, 0, 0, 0, 0, 0f)
-        }
+        val fish = candidates.maxByOrNull {
+            it.pixelCount
+        } ?: return Detection(false, 0, 0, 0, 0, 0f)
 
         return Detection(
-            true,
-            left + bestX,
-            (minY + maxY) / 2,
-            bestScore * 2,
-            maxY - minY,
-            (total / 40f).coerceIn(0f, 1f)
+            found = true,
+            centerX = fish.centerX,
+            centerY = fish.centerY,
+            width = fish.width,
+            height = fish.height,
+            confidence = fish.fillRatio.coerceIn(0f, 1f)
         )
     }
 
