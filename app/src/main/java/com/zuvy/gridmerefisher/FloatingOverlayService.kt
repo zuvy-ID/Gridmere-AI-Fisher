@@ -9,39 +9,55 @@ import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 
 class FloatingOverlayService : Service() {
-    private lateinit var wm: WindowManager
+
+    private lateinit var windowManager: WindowManager
     private var bubble: TextView? = null
     private var panel: LinearLayout? = null
     private var running = false
+
     private lateinit var bubbleParams: WindowManager.LayoutParams
 
-    private fun overlayType() =
-        if (Build.VERSION.SDK_INT >= 26)
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else WindowManager.LayoutParams.TYPE_PHONE
+    private var startX = 0
+    private var startY = 0
+    private var touchX = 0f
+    private var touchY = 0f
+    private var moved = false
 
-    private fun makeParams() = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.WRAP_CONTENT,
-        WindowManager.LayoutParams.WRAP_CONTENT,
-        overlayType(),
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-        PixelFormat.TRANSLUCENT
-    ).apply {
-        gravity = Gravity.TOP or Gravity.START
-        x = 20
-        y = 250
+    private fun overlayType(): Int =
+        if (Build.VERSION.SDK_INT >= 26) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+    private fun makeParams(): WindowManager.LayoutParams {
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 20
+            y = 250
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+
+        windowManager =
+            getSystemService(WINDOW_SERVICE) as WindowManager
+
         showBubble()
     }
 
@@ -58,6 +74,7 @@ class FloatingOverlayService : Service() {
 
             setOnTouchListener { _, event ->
                 when (event.action) {
+
                     MotionEvent.ACTION_DOWN -> {
                         startX = bubbleParams.x
                         startY = bubbleParams.y
@@ -66,67 +83,89 @@ class FloatingOverlayService : Service() {
                         moved = false
                         true
                     }
+
                     MotionEvent.ACTION_MOVE -> {
                         val dx = (event.rawX - touchX).toInt()
                         val dy = (event.rawY - touchY).toInt()
-                        if (kotlin.math.abs(dx) > 8 ||
-                            kotlin.math.abs(dy) > 8) moved = true
+
+                        if (abs(dx) > 8 || abs(dy) > 8) {
+                            moved = true
+                        }
 
                         bubbleParams.x = startX + dx
                         bubbleParams.y = startY + dy
+
                         bubble?.let {
-                            wm.updateViewLayout(it, bubbleParams)
+                            windowManager.updateViewLayout(
+                                it,
+                                bubbleParams
+                            )
                         }
                         true
                     }
+
                     MotionEvent.ACTION_UP -> {
                         if (!moved) togglePanel()
                         true
                     }
+
                     else -> false
                 }
             }
         }
 
-        wm.addView(bubble, bubbleParams)
+        windowManager.addView(bubble, bubbleParams)
     }
 
-    private var startX = 0
-    private var startY = 0
-    private var touchX = 0f
-    private var touchY = 0f
-    private var moved = false
-
     private fun togglePanel() {
-        if (panel == null) showPanel() else hidePanel()
+        if (panel == null) {
+            showPanel()
+        } else {
+            hidePanel()
+        }
     }
 
     private fun showPanel() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 15, 18, 15)
+            setPadding(20, 18, 20, 18)
             setBackgroundColor(Color.rgb(25, 32, 43))
         }
 
         val title = TextView(this).apply {
-            text = "GRIDMERE AI FISHER v1.3"
-            textSize = 16f
+            text = "GRIDMERE AI FISHER"
+            textSize = 17f
             setTextColor(Color.WHITE)
         }
 
         val status = TextView(this).apply {
-            text = if (running) "Status: ON" else "Status: OFF"
-            setTextColor(Color.YELLOW)
-            tag = "status"
-            setPadding(0, 12, 0, 8)
+            text = if (running) {
+                "Status: MONITORING"
+            } else {
+                "Status: STOPPED"
+            }
+
+            textSize = 14f
+            setTextColor(
+                if (running) Color.GREEN else Color.YELLOW
+            )
+            setPadding(0, 15, 0, 12)
         }
 
-        val start = Button(this).apply {
+        val startStop = Button(this).apply {
             text = if (running) "STOP" else "START"
+
             setOnClickListener {
                 running = !running
+
                 text = if (running) "STOP" else "START"
-                status.text = if (running) "Status: ON" else "Status: OFF"
+
+                status.text = if (running) {
+                    "Status: MONITORING"
+                } else {
+                    "Status: STOPPED"
+                }
+
                 status.setTextColor(
                     if (running) Color.GREEN else Color.YELLOW
                 )
@@ -135,32 +174,48 @@ class FloatingOverlayService : Service() {
 
         val minimize = Button(this).apply {
             text = "MINIMIZE"
-            setOnClickListener { hidePanel() }
+            setOnClickListener {
+                hidePanel()
+            }
         }
 
         val close = Button(this).apply {
             text = "CLOSE OVERLAY"
-            setOnClickListener { stopSelf() }
+            setOnClickListener {
+                stopSelf()
+            }
         }
 
         box.addView(title)
         box.addView(status)
-        box.addView(start)
+        box.addView(startStop)
         box.addView(minimize)
         box.addView(close)
 
         panel = box
-        wm.addView(box, makeParams())
+        windowManager.addView(box, makeParams())
     }
 
     private fun hidePanel() {
-        panel?.let { wm.removeView(it) }
+        panel?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
         panel = null
     }
 
     override fun onDestroy() {
         hidePanel()
-        bubble?.let { wm.removeView(it) }
+
+        bubble?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+
         bubble = null
         super.onDestroy()
     }
