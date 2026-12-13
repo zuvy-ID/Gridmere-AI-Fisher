@@ -34,6 +34,7 @@ class ScreenCaptureService : Service() {
         private const val TAG = "GridmereCapture"
 
         private const val ANALYSIS_INTERVAL = 250L
+        private const val LOG_INTERVAL = 1000L
     }
 
     private var projection: MediaProjection? = null
@@ -47,6 +48,9 @@ class ScreenCaptureService : Service() {
     private var lastLogTime = 0L
 
     private val vision = FishingVisionEngine()
+    private val controller = FishingController()
+
+    private var controllerStarted = false
 
     private val projectionCallback =
         object : MediaProjection.Callback() {
@@ -143,9 +147,7 @@ class ScreenCaptureService : Service() {
                 it.start()
             }
 
-            workerHandler = Handler(
-                workerThread!!.looper
-            )
+            workerHandler = Handler(workerThread!!.looper)
 
             val metrics = resources.displayMetrics
 
@@ -197,8 +199,6 @@ class ScreenCaptureService : Service() {
 
     private fun processLatestFrame(reader: ImageReader) {
 
-        // Ambil frame terlebih dahulu agar antrean ImageReader
-        // tidak tertahan ketika frekuensi analisis dibatasi.
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
@@ -208,6 +208,7 @@ class ScreenCaptureService : Service() {
 
         try {
             if (!FishingRuntime.isRunning) {
+                stopControllerIfNeeded()
                 return
             }
 
@@ -223,6 +224,7 @@ class ScreenCaptureService : Service() {
 
             try {
                 if (!FishingRuntime.isRunning) {
+                    stopControllerIfNeeded()
                     return
                 }
 
@@ -237,6 +239,19 @@ class ScreenCaptureService : Service() {
 
         } finally {
             image.close()
+        }
+    }
+
+    private fun stopControllerIfNeeded() {
+        if (controllerStarted) {
+            val action = controller.stop()
+
+            Log.i(
+                TAG,
+                "Controller stopped: $action"
+            )
+
+            controllerStarted = false
         }
     }
 
@@ -287,13 +302,38 @@ class ScreenCaptureService : Service() {
 
     private fun analyzeFrame(bitmap: Bitmap) {
 
+        if (!controllerStarted) {
+            val initialAction = controller.start()
+            controllerStarted = true
+
+            Log.i(
+                TAG,
+                "Controller started: $initialAction"
+            )
+        }
+
         val target = vision.detectGreenTarget(bitmap)
         val fish = vision.detectFishCenter(bitmap)
 
+        // Minigame sementara dianggap terdeteksi jika
+        // target dan ikan ditemukan bersamaan.
+        val minigameDetected =
+            target.found && fish.found
+
+        val action = controller.update(
+            now = SystemClock.elapsedRealtime(),
+            minigameDetected = minigameDetected,
+            target = target,
+            fishCenterX = if (fish.found) {
+                fish.centerX
+            } else {
+                null
+            }
+        )
+
         val now = SystemClock.elapsedRealtime()
 
-        // Catat maksimal satu kali per detik agar log tidak berlebihan.
-        if (now - lastLogTime < 1000L) {
+        if (now - lastLogTime < LOG_INTERVAL) {
             return
         }
 
@@ -302,18 +342,20 @@ class ScreenCaptureService : Service() {
         Log.i(
             TAG,
             """
-            SCREEN ANALYSIS
+            GRIDMERE ANALYSIS
             Screen=${bitmap.width}x${bitmap.height}
+            State=${controller.state}
+            MinigameDetected=$minigameDetected
             TargetFound=${target.found}
             TargetX=${target.centerX}
             TargetY=${target.centerY}
             TargetSize=${target.width}x${target.height}
-            TargetConfidence=${target.confidence}
             FishFound=${fish.found}
             FishX=${fish.centerX}
             FishY=${fish.centerY}
             FishSize=${fish.width}x${fish.height}
-            FishConfidence=${fish.confidence}
+            Decision=$action
+            TouchExecution=DISABLED
             """.trimIndent()
         )
     }
@@ -322,6 +364,8 @@ class ScreenCaptureService : Service() {
         stopProjection: Boolean = true
     ) {
         try {
+            stopControllerIfNeeded()
+
             imageReader?.setOnImageAvailableListener(
                 null,
                 null
@@ -405,6 +449,7 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         FishingRuntime.stop()
+        stopControllerIfNeeded()
         releaseCaptureResources()
         super.onDestroy()
     }
